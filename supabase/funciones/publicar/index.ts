@@ -641,6 +641,8 @@ async function publicarEnFacebook(pieza: any) {
   try {
     const m = await aMeta(`${FB}/${idPost}?fields=permalink_url&access_token=${TOKEN_FB}`);
     enlace = m.permalink_url || null;
+    // Los reels regresan el enlace sin dominio ("/reel/123/"): en la ficha no abre.
+    if (enlace && enlace.startsWith('/')) enlace = 'https://www.facebook.com' + enlace;
   } catch { /* el enlace es un extra: ya se publico */ }
 
   /* Si se quedaron videos fuera, se dice AQUI, en el registro que
