@@ -777,7 +777,9 @@ textarea.campo.alto { min-height: 132px; }
 
 .cal-pieza[draggable="true"] { cursor: grab; }
 .cal-pieza[draggable="true"]:active { cursor: grabbing; }
-.cal-pieza.arrastrando { opacity: .4; transform: scale(.97); }
+.cal-pieza.arrastrando,
+.cal-evento.arrastrando { opacity: .4; transform: scale(.97); }
+.cal-evento[draggable="true"] { cursor: grab; }
 
 .celda.acepta {
   background: var(--ok-luz);

@@ -4146,7 +4146,7 @@ function pintarCalendario() {
       return `
       <div class="cal-evento${tipoDe(ev).festejo ? ' es-cumple' : ''}" data-evento="${esc(ev.id)}"
            style="--evento-tono:${colorEvento(ev)}"
-           tabindex="0" role="button"
+           draggable="true" tabindex="0" role="button"
            aria-label="${esc(tipoDe(ev).corto)}: ${esc(ev.titulo)}${ev.hora ? ', ' + esc(horaLegible(ev.hora)) : ''}"
            title="${esc(ev.titulo)}${ev.lugar ? ' — ' + esc(ev.lugar) : ''}${q ? ' — ' + esc(q) : ''}">
         ${esNuevoParaMi(ev) ? '<span class="cal-nuevo" aria-label="Todavía no lo abres" title="Todavía no lo abres"></span>' : ''}
@@ -4600,14 +4600,58 @@ function ligarPublicacion(item, idPieza) {
 /* ── Arrastrar y soltar en el calendario ───────────────── */
 
 let piezaArrastrada = null;
+let eventoArrastrado = null;
 
 function conectarArrastre(cont) {
   // Sin permiso de escritura no se arrastra: mover una pieza en el
   // calendario y verla regresar sola sería peor que no poder moverla.
-  if (soloLectura('parrilla_piezas')) {
-    $$('.cal-pieza', cont).forEach(el => el.removeAttribute('draggable'));
-    return;
-  }
+  // Piezas y eventos se miden aparte: hay roles que anotan eventos
+  // y no tocan la parrilla, y al revés.
+  const muevePiezas = !soloLectura('parrilla_piezas');
+  const mueveEventos = !soloLectura('parrilla_eventos');
+  if (!muevePiezas) $$('.cal-pieza', cont).forEach(el => el.removeAttribute('draggable'));
+  if (!mueveEventos) $$('.cal-evento', cont).forEach(el => el.removeAttribute('draggable'));
+  if (!muevePiezas && !mueveEventos) return;
+
+  const celdasVivas = () => $$('.celda', cont)
+    .filter(c => !(c.classList.contains('fuera') && !c.classList.contains('del-siguiente')));
+
+  /* EVENTOS: se arrastran igual que los posts. Un evento no tiene
+     ventana de publicacion, asi que ningun dia lo veta: todos los
+     dias vivos se pintan como que aceptan. */
+  if (mueveEventos) $$('.cal-evento', cont).forEach(el => {
+    el.addEventListener('dragstart', ev => {
+      eventoArrastrado = (datos.parrilla.eventos || []).find(e => e.id === el.dataset.evento) || null;
+      if (!eventoArrastrado) return;
+      el.classList.add('arrastrando');
+      ev.dataTransfer.effectAllowed = 'move';
+      ev.dataTransfer.setData('text/plain', el.dataset.evento);
+      celdasVivas().forEach(c => c.classList.add('acepta'));
+    });
+    el.addEventListener('dragend', () => {
+      el.classList.remove('arrastrando');
+      $$('.celda', cont).forEach(c => c.classList.remove('acepta', 'veta', 'encima'));
+      eventoArrastrado = null;
+    });
+  });
+
+  if (mueveEventos) celdasVivas().forEach(celda => {
+    celda.addEventListener('dragover', ev => {
+      if (!eventoArrastrado) return;
+      ev.preventDefault();
+      ev.dataTransfer.dropEffect = 'move';
+      celda.classList.add('encima');
+    });
+    celda.addEventListener('dragleave', () => celda.classList.remove('encima'));
+    celda.addEventListener('drop', ev => {
+      if (!eventoArrastrado) return;
+      ev.preventDefault();
+      celda.classList.remove('encima');
+      moverEvento(eventoArrastrado, celda.dataset.fecha);
+    });
+  });
+
+  if (!muevePiezas) return;
   $$('.cal-pieza', cont).forEach(el => {
     el.addEventListener('dragstart', ev => {
       piezaArrastrada = datos.parrilla.piezas.find(p => p.id === el.dataset.id) || null;
@@ -4694,6 +4738,41 @@ function conectarArrastre(cont) {
         (seguiaAprobada && !reaprobada ? ' La aprobación se cayó: hay que aprobarla otra vez.' : ''));
     });
   });
+}
+
+/* Mover un evento de dia guarda al soltar, como los posts.
+
+   LO QUE ARRASTRA CONSIGO: las coberturas. Una pieza creada desde el
+   evento («Programar la cobertura») trae no_antes = fecha del evento,
+   para que nada se publique antes de que ocurra. Si el evento se
+   corre y esa ventana se queda en la fecha vieja, la proteccion deja
+   de proteger. Asi que la ventana se corre con el evento --solo si
+   seguia apuntando a la fecha vieja: si alguien la acoto a mano, se
+   respeta--. Y si una cobertura sin publicar queda fechada ANTES del
+   evento, se dice al soltar en vez de dejar que se descubra tarde. */
+function moverEvento(e, destino) {
+  if (!e || !destino || destino === e.fecha) return;
+  const origen = e.fecha;
+  const coberturas = (datos.parrilla.piezas || [])
+    .filter(p => p.de_evento === e.id && p.estado !== 'publicado');
+  let corridas = 0;
+  if (!soloLectura('parrilla_piezas')) {
+    coberturas.forEach(p => {
+      if (p.no_antes === origen) { p.no_antes = destino; p.actualizado = ahora(); corridas++; }
+    });
+  }
+  const antes = coberturas.filter(p => p.fecha && p.fecha < destino);
+
+  e.fecha = destino;
+  e.actualizado = ahora();
+  guardar('parrilla');
+  registrar(`Movió el evento «${(e.titulo || '').slice(0, 30)}${(e.titulo || '').length > 30 ? '…' : ''}» al ${destino.slice(8)}`);
+  refrescarParrilla();
+  refrescarAuditoria();
+  avisar(`Evento movido al ${fechaLegible(destino)}.` +
+    (antes.length
+      ? ` Ojo: ${antes.length === 1 ? 'su cobertura «' + antes[0].titulo + '» quedó' : antes.length + ' coberturas quedaron'} antes del evento; muévela${antes.length === 1 ? '' : 's'} también.`
+      : corridas ? ' Su cobertura se corrió con él.' : ''));
 }
 
 /* ── Modal de pieza ────────────────────────────────────── */
