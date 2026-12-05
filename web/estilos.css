@@ -5084,3 +5084,32 @@ body.solo-creacion #progreso { display: none; }
   background: var(--capa-0, #F1EDE9) center / cover no-repeat;
   box-shadow: 0 0 0 1px rgba(0,0,0,.08); }
 .portada-vacia { font-size: 13.5px; color: var(--tinta-tenue, #655C54); }
+
+/* ══ PERIODOS DEL CALENDARIO ══
+   Vacaciones, recesos: una zona, no una tarjeta. La celda se raya de
+   fondo (sólo la imagen: el color base sigue diciendo si es fin de
+   semana, la semana en curso o ya pasó) y arriba corre una franja de
+   orilla a orilla con el nombre. Va al final del archivo porque
+   .celda.semana-ahora usa el atajo `background` y se comería la raya.
+   Tinta --info sobre --info-velo: 7.15 en claro, 7.60 en oscuro. */
+.celda.en-periodo {
+  background-image: repeating-linear-gradient(135deg,
+    color-mix(in oklab, var(--info) 10%, transparent) 0 6px,
+    transparent 6px 13px);
+}
+.cal-periodo {
+  margin: -2px -9px 0;
+  min-height: 21px;
+  padding: 3px 9px;
+  background: var(--info-velo);
+  color: var(--info);
+  font-size: var(--t-mini);
+  font-weight: var(--peso-medio);
+  line-height: 15px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  cursor: pointer;
+}
+.cal-periodo.inicio { margin-left: 0; border-top-left-radius: 5px; border-bottom-left-radius: 5px; }
+.cal-periodo.fin    { margin-right: 0; border-top-right-radius: 5px; border-bottom-right-radius: 5px; }
+.cal-periodo:hover  { background: color-mix(in oklab, var(--info) 16%, var(--info-velo)); }
+.cal-periodo:focus-visible { outline: 2px solid var(--foco); outline-offset: 1px; }

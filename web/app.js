@@ -1393,7 +1393,16 @@ function esDeViaje(e) {
 }
 
 function eventosDeParrilla() {
-  return (datos.parrilla.eventos || []).filter(e => !esDeViaje(e));
+  return (datos.parrilla.eventos || []).filter(e => !esDeViaje(e) && e.tipo !== 'periodo');
+}
+
+/* Los periodos (vacaciones, recesos) no son eventos: son franjas de
+   fondo. Ver el tipo 'periodo' en TIPOS_EVENTO. */
+function periodosDelCalendario() {
+  return (datos.parrilla.eventos || [])
+    .filter(e => e.tipo === 'periodo' && e.fecha)
+    .map(e => Object.assign({}, e, { fecha_fin: e.fecha_fin && e.fecha_fin >= e.fecha ? e.fecha_fin : e.fecha }))
+    .sort((a, b) => a.fecha.localeCompare(b.fecha));
 }
 
 /* Cada deporte con su color, para poder barrer la semana de un
@@ -3077,6 +3086,29 @@ const TIPOS_EVENTO = [
       { id: 'firme', nombre: 'No disponible', tono: 'var(--tinta-tenue)', nota: 'Nadie debería agendarte encima' },
     ],
   },
+  {
+    /* NO ES UN EVENTO. Las vacaciones del personal se dieron de alta
+       primero como un bloqueo por día y Leo lo rechazó: «no me gusta
+       que luzcan como evento, sería mejor una marca general
+       zonificada». Así que un periodo es UN registro con inicio y fin
+       que no sale como tarjeta en ningún lado: se pinta como franja
+       de fondo sobre los días que abarca (ver pintarCalendario) y no
+       entra a «Lo que viene» ni a la cuenta regresiva. Vive en
+       parrilla_eventos sólo porque ahí ya pueden escribir todos y se
+       sincroniza igual; eventosDeParrilla() lo deja fuera. */
+    id: 'periodo', nombre: 'Periodo del calendario', corto: 'Periodo', icono: '▧',
+    sinCancelar: true, rango: true,
+    titulo: 'Marcar un periodo',
+    pista: 'Vacaciones, receso, cierre de semestre. No es un evento: se ve como una franja de fondo sobre los días.',
+    etiquetas: {
+      titulo: 'Qué periodo es', lugar: '', quien: '', quienPista: '',
+      ejemplo: 'Vacaciones de personal, receso de Semana Santa…',
+      detalles: 'De dónde sale la fecha: calendario oficial, aviso de Recursos Humanos…',
+    },
+    estados: [
+      { id: 'marcado', nombre: 'Marcado', tono: 'var(--info)', nota: 'Se ve como franja en el calendario' },
+    ],
+  },
 ];
 
 /* Cancelado vale para los cuatro: cualquier cosa se puede caer. */
@@ -3558,6 +3590,18 @@ function abrirEvento(idEvento, prellenado) {
              placeholder="${esc(L.ejemplo)}">
     </div>
 
+    ${t.rango ? `
+    <div class="fila-campos">
+      <div class="grupo-campo">
+        <label for="e_fecha">Del</label>
+        <input type="date" class="campo" id="e_fecha" value="${esc(e.fecha)}">
+      </div>
+      <div class="grupo-campo">
+        <label for="e_fecha_fin">Al</label>
+        <input type="date" class="campo" id="e_fecha_fin" value="${esc(e.fecha_fin || e.fecha)}">
+        <span class="ayuda">Los dos días cuentan. Se pinta como franja sobre todos los días de en medio, fines de semana incluidos.</span>
+      </div>
+    </div>` : `
     <div class="fila-campos">
       <div class="grupo-campo">
         <label for="e_fecha">Cuándo</label>
@@ -3579,8 +3623,9 @@ function abrirEvento(idEvento, prellenado) {
         </datalist>
         <span class="ayuda" id="e_horaAyuda">Escríbela como quieras: <b>9</b>, <b>930</b>, <b>2 pm</b>, <b>14:00</b>. La de término es opcional; sirve para saber si alcanza con una salida de equipo.</span>
       </div>
-    </div>
+    </div>`}
 
+    ${t.rango ? '' : `
     <div class="fila-campos">
       <div class="grupo-campo">
         <label for="e_lugar">${esc(L.lugar)}</label>
@@ -3593,8 +3638,9 @@ function abrirEvento(idEvento, prellenado) {
                placeholder="${esc(L.quienPista)}">
         ${t.id === 'cobertura' ? '<span class="ayuda">A futuro esto llegará solo desde la plataforma de solicitudes.</span>' : ''}
       </div>
-    </div>
+    </div>`}
 
+    ${t.rango ? '' : `
     <div class="fila-campos">
       ${t.necesita ? `
       <div class="grupo-campo">
@@ -3617,7 +3663,7 @@ function abrirEvento(idEvento, prellenado) {
         </select>
         <span class="ayuda">${esc(estadoDe(e).nota)}</span>
       </div>
-    </div>
+    </div>`}
 
     <div class="grupo-campo">
       <label for="e_notas">Detalles${
@@ -3670,13 +3716,17 @@ function abrirEvento(idEvento, prellenado) {
      por explorar. */
   $$('#e_tipo .tipo-op').forEach(b => b.addEventListener('click', () => {
     if (b.dataset.tipo === e.tipo) return;
-    e.titulo   = ($('#e_titulo').value || '').trim();
-    e.fecha    = $('#e_fecha').value;
-    e.hora     = leerHora($('#e_hora').value) || '';
-    e.hora_fin = leerHora($('#e_hora_fin').value) || '';
-    e.lugar    = ($('#e_lugar').value || '').trim();
-    e.solicita = ($('#e_solicita').value || '').trim();
-    e.notas    = $('#e_notas').value;
+    // Un periodo no trae hora ni lugar; lo que no está en pantalla se
+    // conserva como estaba en vez de leerse de un campo que no existe.
+    const v = (sel, antes) => { const c = $(sel); return c ? c.value : antes; };
+    e.titulo   = (v('#e_titulo', e.titulo) || '').trim();
+    e.fecha    = v('#e_fecha', e.fecha);
+    e.fecha_fin = v('#e_fecha_fin', e.fecha_fin || '');
+    e.hora     = leerHora(v('#e_hora', e.hora)) || '';
+    e.hora_fin = leerHora(v('#e_hora_fin', e.hora_fin)) || '';
+    e.lugar    = (v('#e_lugar', e.lugar) || '').trim();
+    e.solicita = (v('#e_solicita', e.solicita) || '').trim();
+    e.notas    = v('#e_notas', e.notas);
     if ($('#e_necesita')) e.necesita = $$('#e_necesita input:checked').map(x => x.value);
     e.tipo = b.dataset.tipo;
     abrirEvento(existente ? e.id : null, existente ? null : e);
@@ -3697,16 +3747,28 @@ function abrirEvento(idEvento, prellenado) {
 
 function leerEvento() {
   const e = modalCtx.datos;
+  e.tipo     = e.tipo || 'cobertura';
   e.titulo   = $('#e_titulo').value.trim();
   e.fecha    = $('#e_fecha').value;
-  e.hora     = leerHora($('#e_hora').value);
-  e.hora_fin = leerHora($('#e_hora_fin').value);
-  e.lugar    = $('#e_lugar').value.trim();
-  e.solicita = $('#e_solicita').value.trim();
-  e.necesita = $('#e_necesita') ? $$('#e_necesita input:checked').map(x => x.value) : [];
-  e.estado   = $('#e_estado').value;
-  e.tipo     = e.tipo || 'cobertura';
   e.notas    = $('#e_notas').value;
+
+  if (tipoDe(e).rango) {
+    /* Un periodo: sólo nombre, dos fechas y notas. */
+    e.fecha_fin = $('#e_fecha_fin').value || e.fecha;
+    e.hora = ''; e.hora_fin = ''; e.lugar = ''; e.solicita = ''; e.necesita = [];
+    e.estado = tipoDe(e).estados[0].id;
+    if (!e.titulo) { avisar('El periodo necesita un nombre: «Vacaciones de personal», por ejemplo.'); return false; }
+    if (!e.fecha)  { avisar('Falta el día en que empieza.'); return false; }
+    if (e.fecha_fin < e.fecha) { avisar('El último día va antes que el primero.'); return false; }
+  } else {
+    delete e.fecha_fin;
+    e.hora     = leerHora($('#e_hora').value);
+    e.hora_fin = leerHora($('#e_hora_fin').value);
+    e.lugar    = $('#e_lugar').value.trim();
+    e.solicita = $('#e_solicita').value.trim();
+    e.necesita = $('#e_necesita') ? $$('#e_necesita input:checked').map(x => x.value) : [];
+    e.estado   = $('#e_estado').value;
+  }
 
   if (!e.titulo) { avisar('El evento necesita un nombre.'); return false; }
   if (!e.fecha)  { avisar('Sin fecha no se puede poner en el calendario. ¿Cuándo es?'); return false; }
@@ -4120,6 +4182,23 @@ function pintarCalendario() {
   // Con varias piezas en un día, que se lean en el orden en que salen.
   Object.values(porFecha).forEach(l => l.sort((a, b) => (a.hora || '').localeCompare(b.hora || '')));
 
+  /* Los periodos (vacaciones, recesos) son una zona, no tarjetas: la
+     celda se raya de fondo y arriba corre una franja con el nombre.
+     El nombre se escribe en el primer día del periodo y otra vez al
+     empezar cada renglón (lunes), para que se lea sin buscar dónde
+     arrancó; en los demás días la franja sigue sola. */
+  const periodos = periodosDelCalendario();
+  const zonaDe = (txt, i) => periodos
+    .filter(p => txt >= p.fecha && txt <= p.fecha_fin)
+    .map(p => {
+      const rango = rangoLegible(p.fecha, p.fecha_fin);
+      const rotula = txt === p.fecha || i % 7 === 0;
+      return `<div class="cal-periodo${txt === p.fecha ? ' inicio' : ''}${txt === p.fecha_fin ? ' fin' : ''}"
+                   data-periodo="${esc(p.id)}" role="button" tabindex="${rotula ? 0 : -1}"
+                   title="${esc(p.titulo)}, ${esc(rango)}"
+                   aria-label="${esc(p.titulo)}, ${esc(rango)}">${rotula ? esc(p.titulo) : ''}</div>`;
+    }).join('');
+
   const celdas = [];
   for (let i = 0; i < 42; i++) {
     const dia = sumarDias(arranque, i);
@@ -4192,8 +4271,9 @@ function pintarCalendario() {
     }).join('');
 
     const finde = dia.getDay() === 0 || dia.getDay() === 6;
+    const zona = zonaDe(txt, i);
     celdas.push(`
-      <div class="celda${fuera ? ' fuera' : ''}${despues ? ' del-siguiente' : ''}${txt === hoy ? ' hoy' : ''}${txt >= semanaIni && txt <= semanaFin ? ' semana-ahora' : ''}${!fuera && txt < hoy ? ' pasado' : ''}${finde && !fuera ? ' finde' : ''}" data-fecha="${txt}">
+      <div class="celda${fuera ? ' fuera' : ''}${despues ? ' del-siguiente' : ''}${txt === hoy ? ' hoy' : ''}${txt >= semanaIni && txt <= semanaFin ? ' semana-ahora' : ''}${!fuera && txt < hoy ? ' pasado' : ''}${finde && !fuera ? ' finde' : ''}${zona ? ' en-periodo' : ''}" data-fecha="${txt}">
         <div class="celda-numero">
           <span>${dia.getDate() === 1 && fuera
             ? MESES[dia.getMonth()].slice(0, 3) + ' 1'
@@ -4201,6 +4281,7 @@ function pintarCalendario() {
           ${soloLectura('parrilla_piezas') ? '' :
             `<button class="celda-agregar" data-fecha="${txt}" title="Agregar pieza este día">+</button>`}
         </div>
+        ${zona}
         ${eventos}
         ${piezas}
       </div>`);
@@ -4230,6 +4311,16 @@ function pintarCalendario() {
   });
   $$('.celda-agregar', cont).forEach(b =>
     b.addEventListener('click', ev => { ev.stopPropagation(); abrirPieza(null, { fecha: b.dataset.fecha }); }));
+  /* La franja abre el periodo para corregirlo o borrarlo. Quien no
+     puede editar eventos sólo ve de qué es y de cuándo a cuándo. */
+  const abrirPeriodo = el => {
+    if (soloLectura('parrilla_eventos')) { avisar(el.getAttribute('aria-label')); return; }
+    abrirEvento(el.dataset.periodo);
+  };
+  $$('.cal-periodo', cont).forEach(el => {
+    el.addEventListener('click', ev => { ev.stopPropagation(); abrirPeriodo(el); });
+    abrirConTeclado(el, () => abrirPeriodo(el));
+  });
 
   conectarArrastre(cont);
   pintarMiniaturas(cont);
