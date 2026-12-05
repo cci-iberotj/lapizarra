@@ -3761,6 +3761,37 @@ function coberturaDeEvento(e) {
 
 /* ── Lo que viene ──────────────────────────────────────── */
 
+/* Un bloqueo de varios días se guarda como un evento POR DÍA, que es
+   lo que hace que salga en cada casilla del calendario. Pero en las
+   listas que miran hacia adelante eso estorba: las vacaciones del
+   personal son quince días y tapaban todo lo demás. Aquí los días
+   seguidos del mismo bloqueo (mismo título y misma persona) se juntan
+   en uno solo que lleva 'hasta'. Recibe la lista ya ordenada. */
+function juntarBloqueos(lista) {
+  const salida = [], abiertos = new Map();
+  lista.forEach(e => {
+    if (e.tipo !== 'bloqueo' || !e.fecha) { salida.push(e); return; }
+    const clave = (e.titulo || '') + '|' + (e.solicita || '') + '|' + (e.viaje || '');
+    const previo = abiertos.get(clave);
+    if (previo && e.fecha === aTexto(sumarDias(aFecha(previo.hasta), 1))) {
+      previo.hasta = e.fecha;
+      return;
+    }
+    const copia = Object.assign({}, e, { hasta: e.fecha });
+    abiertos.set(clave, copia);
+    salida.push(copia);
+  });
+  return salida;
+}
+
+/* 'Martes 17 de diciembre' para un día; 'del jueves 17 al jueves 31
+   de diciembre' para un bloqueo juntado. */
+function cuandoEvento(e) {
+  return e.hasta && e.hasta !== e.fecha
+    ? rangoLegible(e.fecha, e.hasta).replace(/^d/, 'D')
+    : fechaLegible(e.fecha);
+}
+
 /* ── La cuenta regresiva ───────────────────────────────────
    Lo que viene, con los dias que faltan en grande. Existe porque
    "Fri 04/09" no le dice a nadie cuanto falta: hay que restar de
@@ -3774,9 +3805,9 @@ function pintarCuenta() {
 
   const ahora = new Date();
   const hoy = aTexto(ahora);
-  const proximos = eventosDeParrilla()
+  const proximos = juntarBloqueos(eventosDeParrilla()
     .filter(e => e.estado !== 'cancelado' && e.fecha && !yaPaso(e, ahora))
-    .sort((a, b) => (a.fecha + (a.hora || '')).localeCompare(b.fecha + (b.hora || '')))
+    .sort((a, b) => (a.fecha + (a.hora || '')).localeCompare(b.fecha + (b.hora || ''))))
     .slice(0, 4);
 
   if (!proximos.length) { cont.hidden = true; cont.innerHTML = ''; return; }
@@ -3796,7 +3827,7 @@ function pintarCuenta() {
           ? (e.hora ? esc(horaLegible(e.hora)) : 'sin hora')
           : dias === 1 ? (e.hora ? esc(horaLegible(e.hora)) : '') : 'días'}</span>
         <span class="cuenta-titulo">${esc(e.titulo || 'Sin nombre')}</span>
-        <span class="cuenta-pie">${esc(fechaLegible(e.fecha))}${
+        <span class="cuenta-pie">${esc(cuandoEvento(e))}${
           e.lugar ? ' · ' + esc(e.lugar) : ''}</span>
       </button>`;
   }).join('');
@@ -3815,7 +3846,7 @@ function pintarEventos() {
 
   // Lo que ya ocurrio no se lista aqui. No se pierde: sigue en el
   // calendario, en su dia. Esta barra mira hacia adelante.
-  const proximos = vivos.filter(e => !yaPaso(e, ahora)).sort(orden).slice(0, 8);
+  const proximos = juntarBloqueos(vivos.filter(e => !yaPaso(e, ahora)).sort(orden)).slice(0, 8);
 
   if (!proximos.length) {
     cont.innerHTML = `<div class="vacio">
@@ -3843,8 +3874,9 @@ function pintarEventos() {
         <div>
           <div class="evento-titulo">${esc(e.titulo)}</div>
           <div class="evento-meta">
-            ${esc(fechaLegible(e.fecha))} · ${esc(cuando)}${e.lugar ? ' · ' + esc(e.lugar) : ''}
-            ${necesita ? ' · ' + esc(necesita) : ''}${e.solicita ? ' · pide ' + esc(e.solicita) : ''}
+            ${esc(cuandoEvento(e))} · ${esc(cuando)}${e.lugar ? ' · ' + esc(e.lugar) : ''}
+            ${necesita ? ' · ' + esc(necesita) : ''}${e.solicita
+              ? (e.tipo === 'bloqueo' ? ' · ' : ' · pide ') + esc(e.solicita) : ''}
           </div>
         </div>
         ${selloEstado(etiquetaEvento(e))}
