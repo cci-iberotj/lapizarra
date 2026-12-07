@@ -4193,10 +4193,16 @@ function pintarCalendario() {
     .map(p => {
       const rango = rangoLegible(p.fecha, p.fecha_fin);
       const rotula = txt === p.fecha || i % 7 === 0;
+      /* El rótulo se tiende sobre todos los días del periodo que caben
+         en este renglón (--dias), para que un nombre largo —«…regreso
+         lunes 4 de enero»— se lea entero y no se corte en la casilla. */
+      const restan = Math.round((aFecha(p.fecha_fin) - aFecha(txt)) / 86400000) + 1;
+      const dias = Math.min(7 - (i % 7), restan);
       return `<div class="cal-periodo${txt === p.fecha ? ' inicio' : ''}${txt === p.fecha_fin ? ' fin' : ''}"
                    data-periodo="${esc(p.id)}" role="button" tabindex="${rotula ? 0 : -1}"
                    title="${esc(p.titulo)}, ${esc(rango)}"
-                   aria-label="${esc(p.titulo)}, ${esc(rango)}">${rotula ? esc(p.titulo) : ''}</div>`;
+                   aria-label="${esc(p.titulo)}, ${esc(rango)}">${rotula
+        ? `<span class="cal-periodo-texto${dias === 1 ? ' un-dia' : ''}" style="--dias:${dias}">${esc(p.titulo)}</span>` : ''}</div>`;
     }).join('');
 
   const celdas = [];

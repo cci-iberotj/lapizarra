@@ -5113,3 +5113,19 @@ body.solo-creacion #progreso { display: none; }
 .cal-periodo.fin    { margin-right: 0; border-top-right-radius: 5px; border-bottom-right-radius: 5px; }
 .cal-periodo:hover  { background: color-mix(in oklab, var(--info) 16%, var(--info-velo)); }
 .cal-periodo:focus-visible { outline: 2px solid var(--foco); outline-offset: 1px; }
+/* El nombre corre por encima de los días del periodo que caben en ese
+   renglón (--dias), para que un rótulo largo —«…regreso lunes 4 de
+   enero»— se lea entero. Va en posición absoluta a propósito: si
+   midiera de verdad, la cuadrícula ensancharía esa columna. El paso
+   de un día al siguiente es la franja (100%) + 2px de borde + 9px de
+   hueco; se le quitan los rellenos de las orillas. */
+.cal-periodo { position: relative; overflow: visible; }
+.cal-periodo-texto {
+  position: absolute; z-index: 2; left: 9px; top: 3px;
+  max-width: calc(var(--dias, 1) * (100% + 11px) - 29px);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.cal-periodo.inicio .cal-periodo-texto { left: 7px; }
+/* Un periodo de un solo día (Año Nuevo) no tiene a dónde correr: el
+   nombre se acomoda en dos renglones dentro de su casilla. */
+.cal-periodo-texto.un-dia { position: static; display: block; white-space: normal; max-width: none; }
