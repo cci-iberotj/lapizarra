@@ -8050,6 +8050,17 @@ function yaSalioCompleta(p) {
   return p.estado === 'publicado' && redesDe(p).every(r => (p.publicaciones || {})[r.id]);
 }
 
+/* Si el servidor tiene la pieza apartada para publicarla (ver
+   supabase/candado_publicar.sql), cuando empezo y quien. Pasados 10
+   minutos ya no cuenta: el servidor la da por colgada. */
+function publicandoAhora(p) {
+  const pub = p && p.publicando;
+  if (!pub || !pub.desde) return null;
+  const desde = new Date(pub.desde);
+  if (isNaN(desde) || Date.now() - desde.getTime() > 10 * 60 * 1000) return null;
+  return { hora: desde.toLocaleTimeString('es-MX', { hour: 'numeric', minute: '2-digit' }), por: pub.por || '' };
+}
+
 function redesPendientes(p) {
   const faltan = redesDe(p).filter(r => !(p.publicaciones || {})[r.id]);
   return faltan.length ? faltan : redesDe(p);
@@ -8102,10 +8113,19 @@ function bloqueCuando(p, rev, archivos) {
   const puedo = puedePublicar();
   const pendientes = redesPendientes(p);
   const nuevas = pendientes.some(r => !(p.publicaciones || {})[r.id]);
-  const sePuedePublicar = rev.estado === 'aprobado' && puedo;
+  /* Mientras el servidor la publica (video: varios minutos), no se
+     ofrece el boton: un segundo clic, o el reloj, la mandaria doble.
+     Paso el 7-dic-2026 con el reel del Dia D. */
+  const enCurso = publicandoAhora(p);
+  const sePuedePublicar = rev.estado === 'aprobado' && puedo && !enCurso;
 
   let estado;
-  if (armada) {
+  if (enCurso) {
+    estado = `<div class="cuando-estado sola">
+      <b>⏳ Se está publicando ahora</b>
+      <span>Empezó a las ${esc(enCurso.hora)}${enCurso.por ? ' (' + esc(enCurso.por) + ')' : ''}. Con video tarda unos minutos: no le des otra vez.</span>
+    </div>`;
+  } else if (armada) {
     estado = `<div class="cuando-estado sola">
       <b>⏱ Sale sola${p.hora ? ' a las ' + esc(horaLegible(p.hora)) : ''}</b>
       <span>${esc(fechaLegible(p.fecha))} · ${esc(donde)}. Nadie tiene que apretar nada.</span>
@@ -9153,7 +9173,9 @@ function conectarPrevia() {
       b.textContent = 'Publicando…';
       try {
         const d = await llamarFuncion('publicar', {
-          accion: 'publicar', pieza: p.id, redes: redes.map(r => r.id) });
+          accion: 'publicar', pieza: p.id, redes: redes.map(r => r.id),
+          // Solo si esta persona VIO el aviso de que ya habia salido.
+          repetir: repetidas.length > 0 });
 
         // El servidor ya la marco; se refleja aqui para no esperar a
         // la siguiente sincronizacion.
@@ -9174,9 +9196,11 @@ function conectarPrevia() {
         /* Si una red salio y otra no, decirlo. Callarlo dejaria a
            alguien creyendo que ya esta en las dos. */
         const fallaron = Object.keys(d.fallos || {});
-        avisar(fallaron.length
+        const omitidas = d.omitidas || [];
+        avisar((fallaron.length
           ? `Salió en ${nombra(salieron)}. En ${nombra(fallaron)} no: ${d.fallos[fallaron[0]]}`
-          : `Publicada en ${nombra(salieron)}.`);
+          : `Publicada en ${nombra(salieron)}.`) +
+          (omitidas.length ? ` En ${nombra(omitidas)} ya había salido: no se mandó otra vez.` : ''));
         pintarPrevia();
         refrescarParrilla();
         pintarEscritorio();

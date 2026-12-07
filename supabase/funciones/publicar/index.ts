@@ -657,27 +657,69 @@ async function publicarEnFacebook(pieza: any) {
   };
 }
 
-/* Se guarda con la llave de dueño: quien publica no necesariamente
-   tiene permiso de escribir esa colección, y el registro de que ya
-   salió no puede depender de eso. */
-async function marcarPublicada(id: string, pieza: any, salidas: any, quien: string) {
-  const cuando = new Date().toISOString();
-  pieza.estado = 'publicado';
-  pieza.publicado = cuando;
-  pieza.actualizado = cuando;
-  pieza.publicaciones = { ...(pieza.publicaciones || {}) };
-  for (const [red, r] of Object.entries<any>(salidas)) {
-    pieza.publicaciones[red] = { id: r.id, enlace: r.enlace, cuando, por: quien,
-                                 ...(r.aviso ? { aviso: r.aviso } : {}) };
-  }
+/* ── El candado ────────────────────────────────────────────
 
-  await fetch(
-    `${URL_BASE}/rest/v1/registros?coleccion=eq.parrilla_piezas&id=eq.${encodeURIComponent(id)}`, {
-      method: 'PATCH',
-      headers: { apikey: LLAVE_ADMIN, Authorization: 'Bearer ' + LLAVE_ADMIN,
-                 'Content-Type': 'application/json', Prefer: 'return=minimal' },
-      body: JSON.stringify({ datos: pieza, actualizado: cuando }),
-    });
+   7-dic-2026: el reel del Día D salió DOS VECES. Leo le dio
+   «Publicar ahora», Meta tardó casi cuatro minutos con el video, y
+   mientras tanto pasó el reloj, vio la pieza sin publicar y la mandó
+   otra vez. Además, cada camino guardaba al final la ficha COMPLETA
+   tal como la leyó al empezar, y el último en terminar borró lo que
+   había escrito el otro.
+
+   Ahora: antes de hablar con Meta la pieza se APARTA en la base
+   (atómico, ver supabase/candado_publicar.sql). Si ya está apartada,
+   nadie más la toca. Al terminar se escribe SOLO lo que cambió, encima
+   de lo que haya en la base en ese momento. */
+async function rpc(nombre: string, args: any) {
+  const r = await fetch(`${URL_BASE}/rest/v1/rpc/${nombre}`, {
+    method: 'POST',
+    headers: { apikey: LLAVE_ADMIN, Authorization: 'Bearer ' + LLAVE_ADMIN,
+               'Content-Type': 'application/json' },
+    body: JSON.stringify(args),
+  });
+  const texto = await r.text();
+  if (!r.ok) throw new Error(`La base no respondió (${nombre}): ${texto.slice(0, 200)}`);
+  return texto ? JSON.parse(texto) : null;
+}
+
+/* Devuelve { estado: 'apartada', datos } con la ficha FRESCA, o
+   'ocupada' (alguien la publica ahora mismo), o 'colgada' (alguien
+   empezó hace más de 10 minutos y no terminó: no se sabe si salió). */
+function apartar(id: string, quien: string, tomarColgada = false) {
+  return rpc('apartar_publicacion', { p_id: id, p_quien: quien, p_tomar_colgada: tomarColgada });
+}
+
+/* Cierra lo apartado. Escribe por red lo que salió, el estado y el
+   error si hubo, y quita el apartado (salvo soltar=false). */
+async function cerrar(id: string, opciones: {
+  salidas?: Record<string, any>, quien?: string,
+  error?: any, limpiarError?: boolean, soltar?: boolean,
+} = {}) {
+  const cuando = new Date().toISOString();
+  const publicaciones: Record<string, any> = {};
+  for (const [red, r] of Object.entries<any>(opciones.salidas || {})) {
+    publicaciones[red] = { id: r.id, enlace: r.enlace, cuando, por: opciones.quien || '',
+                           ...(r.aviso ? { aviso: r.aviso } : {}) };
+  }
+  const poner: Record<string, any> = {};
+  if (Object.keys(publicaciones).length) {
+    poner.estado = 'publicado';
+    poner.publicado = cuando;
+    poner.actualizado = cuando;
+  }
+  if (opciones.error) poner.autoerror = opciones.error;
+  await rpc('cerrar_publicacion', {
+    p_id: id, p_publicaciones: publicaciones, p_poner: poner,
+    p_quitar: !opciones.error && opciones.limpiarError ? ['autoerror'] : [],
+    p_soltar: opciones.soltar !== false,
+  });
+}
+
+function horaDe(iso: string) {
+  try {
+    return new Date(iso).toLocaleTimeString('es-MX',
+      { timeZone: 'America/Tijuana', hour: 'numeric', minute: '2-digit' });
+  } catch { return ''; }
 }
 
 
@@ -879,47 +921,69 @@ async function tanda() {
 
   if (!listas.length) return { revisadas: filas?.length || 0, publicada: null, ahora };
 
-  const { id, datos: pieza } = listas[0];   // la mas atrasada primero
-  const posibles = ['ig', 'fb'].filter((c) => (pieza.canales || []).includes(c));
-  const pedidas = posibles.filter((c) => !(pieza.publicaciones || {})[c]);
+  /* La mas atrasada primero. Si esa la esta publicando alguien en
+     este momento, se pasa a la siguiente: el reloj no espera ni
+     empuja, y la otra publicacion termina sola. */
+  for (const { id } of listas) {
+    const toma = await apartar(id, 'La Pizarra (automático)');
 
-  const salidas: Record<string, any> = {};
-  const fallos: Record<string, string> = {};
-  for (const red of pedidas) {
-    try {
-      salidas[red] = red === 'ig'
-        ? await publicarEnInstagram(pieza)
-        : await publicarEnFacebook(pieza);
-    } catch (e) {
-      fallos[red] = (e as Error).message;
+    if (toma?.estado === 'colgada') {
+      /* Alguien empezo a publicarla hace mas de 10 minutos y no
+         termino: la funcion murio a medias. Pudo haber salido o no, y
+         el reloj NO lo adivina -- adivinar mal es otro post repetido.
+         Se avisa una vez y se deja para una persona. */
+      const p = toma.datos || {};
+      const texto = `Se empezó a publicar a las ${horaDe(toma.publicando?.desde)}` +
+        `${toma.publicando?.por ? ' (' + toma.publicando.por + ')' : ''} y no terminó. ` +
+        'Revisa en Instagram y Facebook si salió: si salió, márcala con «Ya lo publiqué»; ' +
+        'si no, dale «Publicar ahora».';
+      if ((p.autoerror || {}).texto !== texto) {
+        await cerrar(id, { error: { cuando: new Date().toISOString(), texto }, soltar: false });
+      }
+      continue;
     }
-  }
+    if (toma?.estado !== 'apartada') continue;   // ocupada o ya no existe
 
-  if (Object.keys(salidas).length) {
-    /* Que salio sola queda anotado: si alguien ve el post y no
-       recuerda haberlo mandado, la respuesta tiene que estar aqui. */
-    delete pieza.autoerror;
-    await marcarPublicada(id, pieza, salidas, 'La Pizarra (automático)');
-  }
+    /* Con la ficha FRESCA, no con la que se leyo al principio: entre
+       una y otra pudo haber salido por el boton. */
+    const pieza = toma.datos;
+    const posibles = ['ig', 'fb'].filter((c) => (pieza.canales || []).includes(c));
+    const pedidas = posibles.filter((c) => !(pieza.publicaciones || {})[c]);
+    if (!pedidas.length || (pieza.aprobacion || {}).estado !== 'aprobado') {
+      await cerrar(id);
+      continue;
+    }
 
-  if (Object.keys(fallos).length) {
-    /* Un fallo silencioso es lo peor que puede pasarle a esto: la
-       pieza no sale y nadie se entera hasta que alguien pregunta.
-       Se guarda para que aparezca en los avisos. */
-    pieza.autoerror = {
-      cuando: new Date().toISOString(),
-      texto: Object.entries(fallos).map(([r, m]) => `${r}: ${m}`).join(' · '),
-    };
-    await fetch(
-      `${URL_BASE}/rest/v1/registros?coleccion=eq.parrilla_piezas&id=eq.${encodeURIComponent(id)}`, {
-        method: 'PATCH',
-        headers: { apikey: LLAVE_ADMIN, Authorization: 'Bearer ' + LLAVE_ADMIN,
-                   'Content-Type': 'application/json', Prefer: 'return=minimal' },
-        body: JSON.stringify({ datos: pieza, actualizado: new Date().toISOString() }),
+    const salidas: Record<string, any> = {};
+    const fallos: Record<string, string> = {};
+    try {
+      for (const red of pedidas) {
+        try {
+          salidas[red] = red === 'ig'
+            ? await publicarEnInstagram(pieza)
+            : await publicarEnFacebook(pieza);
+        } catch (e) {
+          fallos[red] = (e as Error).message;
+        }
+      }
+    } finally {
+      /* Que salio sola queda anotado: si alguien ve el post y no
+         recuerda haberlo mandado, la respuesta tiene que estar aqui.
+         Y un fallo silencioso es lo peor que puede pasarle a esto: se
+         guarda para que aparezca en los avisos. */
+      await cerrar(id, {
+        salidas, quien: 'La Pizarra (automático)', limpiarError: true,
+        error: Object.keys(fallos).length ? {
+          cuando: new Date().toISOString(),
+          texto: Object.entries(fallos).map(([r, m]) => `${r}: ${m}`).join(' · '),
+        } : null,
       });
+    }
+
+    return { ahora, publicada: pieza.titulo, salidas: Object.keys(salidas), fallos };
   }
 
-  return { ahora, publicada: pieza.titulo, salidas: Object.keys(salidas), fallos };
+  return { revisadas: filas?.length || 0, publicada: null, ahora };
 }
 
 
@@ -1005,67 +1069,90 @@ Deno.serve(async (peticion) => {
         return responder({ error: 'Esta pieza no tiene Instagram ni Facebook entre sus canales.' }, 400);
       }
 
-      /* El navegador dice a cuales quiere ir; el servidor comprueba
-         que esten entre los canales de la pieza. Sin peticion, van
-         las que faltan -- y si no falta ninguna, todas: eso es
-         volver a publicar a proposito. */
-      const yaSalieron = posibles.filter((c) => (pieza.publicaciones || {})[c]);
-      const faltan = posibles.filter((c) => !yaSalieron.includes(c));
-      const pedidas = Array.isArray(cuerpo.redes) && cuerpo.redes.length
-        ? posibles.filter((c) => cuerpo.redes.includes(c))
-        : (faltan.length ? faltan : posibles);
+      /* EL CANDADO, TAMBIEN PARA EL BOTON
 
-      if (!pedidas.length) {
-        return responder({ error: 'Esas redes no están entre los canales de la pieza.' }, 400);
+         Se aparta la pieza antes de hablar con Meta. Si el reloj (o
+         otra pestaña, u otro clic) ya la esta publicando, se dice y no
+         se manda otra vez. Una persona SI puede tomar una publicacion
+         colgada (empezo hace mas de 10 minutos y no termino): ella
+         puede revisar las redes; el reloj no. */
+      const toma = await apartar(idPieza, quien.nombre, true);
+      if (toma?.estado === 'ocupada') {
+        const por = toma.publicando?.por ? ` (${toma.publicando.por})` : '';
+        return responder({ error: `Ya se está publicando desde las ${horaDe(toma.publicando?.desde)}${por}. ` +
+          'Con video tarda unos minutos: espera a que termine y vuelve a abrir la ficha. No le des otra vez.' }, 409);
+      }
+      if (toma?.estado !== 'apartada') {
+        return responder({ error: 'No encontré la pieza.' }, 404);
       }
 
-      /* Si una red falla, la que ya salio NO se pierde: se registra
-         lo que si ocurrio y se dice claramente que falto. Deshacer
-         una publicacion no es posible, asi que fingir que no paso
-         seria peor que el fallo. */
-      const salidas: Record<string, any> = {};
-      const fallos: Record<string, string> = {};
+      let cerrada = false;
+      try {
+        /* Con la ficha FRESCA: entre que se abrio la vista previa y
+           este clic pudo haber salido por el reloj. */
+        const fresca = toma.datos;
+        const yaSalieron = posibles.filter((c) => (fresca.publicaciones || {})[c]);
+        const faltan = posibles.filter((c) => !yaSalieron.includes(c));
+        let pedidas = Array.isArray(cuerpo.redes) && cuerpo.redes.length
+          ? posibles.filter((c) => cuerpo.redes.includes(c))
+          : (faltan.length ? faltan : posibles);
 
-      for (const red of pedidas) {
-        try {
-          salidas[red] = red === 'ig'
-            ? await publicarEnInstagram(pieza)
-            : await publicarEnFacebook(pieza);
-        } catch (e) {
-          fallos[red] = (e as Error).message;
+        if (!pedidas.length) {
+          return responder({ error: 'Esas redes no están entre los canales de la pieza.' }, 400);
         }
-      }
 
-      /* EL FALLO SE GUARDA AUNQUE SEA A MANO
+        /* Volver a publicar a proposito se puede (se borro el post y
+           se rehace), pero solo si quien dio el clic VIO el aviso de
+           que ya habia salido: el navegador lo dice con «repetir». Sin
+           eso, las redes donde ya salio se quitan. Un navegador viejo
+           que no conoce «repetir» queda del lado seguro. */
+        const omitidas = cuerpo.repetir ? [] : pedidas.filter((c) => yaSalieron.includes(c));
+        pedidas = pedidas.filter((c) => !omitidas.includes(c));
+        if (!pedidas.length) {
+          const nombres = omitidas.map((c) => c === 'ig' ? 'Instagram' : 'Facebook').join(' y ');
+          return responder({ error: `Ya salió en ${nombres}. No se mandó otra vez.` }, 409);
+        }
 
-         Hasta aqui, un fallo de la tanda automatica quedaba escrito
-         en pieza.autoerror, pero uno del boton solo se le enseñaba
-         a quien le dio y se perdia al cerrar. Resultado: una
-         publicacion que no sale varias veces seguidas no deja ni un
-         rastro, y averiguar por que acaba siendo adivinar.
+        /* Si una red falla, la que ya salio NO se pierde: se registra
+           lo que si ocurrio y se dice claramente que falto. Deshacer
+           una publicacion no es posible, asi que fingir que no paso
+           seria peor que el fallo. */
+        const salidas: Record<string, any> = {};
+        const fallos: Record<string, string> = {};
 
-         Ahora los dos caminos escriben en el mismo sitio. */
-      if (Object.keys(fallos).length) {
-        pieza.autoerror = {
-          cuando: new Date().toISOString(),
-          quien: quien.nombre,
-          texto: Object.entries(fallos).map(([r, m]) => `${r}: ${m}`).join(' · '),
-        };
-        await fetch(
-          `${URL_BASE}/rest/v1/registros?coleccion=eq.parrilla_piezas&id=eq.${encodeURIComponent(idPieza)}`, {
-            method: 'PATCH',
-            headers: { apikey: LLAVE_ADMIN, Authorization: 'Bearer ' + LLAVE_ADMIN,
-                       'Content-Type': 'application/json', Prefer: 'return=minimal' },
-            body: JSON.stringify({ datos: pieza, actualizado: new Date().toISOString() }),
+        try {
+          for (const red of pedidas) {
+            try {
+              salidas[red] = red === 'ig'
+                ? await publicarEnInstagram(fresca)
+                : await publicarEnFacebook(fresca);
+            } catch (e) {
+              fallos[red] = (e as Error).message;
+            }
+          }
+        } finally {
+          /* EL FALLO SE GUARDA AUNQUE SEA A MANO: los dos caminos
+             escriben en el mismo sitio, para que una publicacion que
+             no sale deje rastro. Y lo que salio se anota aunque algo
+             mas truene. */
+          await cerrar(idPieza, {
+            salidas, quien: quien.nombre, limpiarError: true,
+            error: Object.keys(fallos).length ? {
+              cuando: new Date().toISOString(),
+              quien: quien.nombre,
+              texto: Object.entries(fallos).map(([r, m]) => `${r}: ${m}`).join(' · '),
+            } : null,
           });
-      }
+          cerrada = true;
+        }
 
-      if (!Object.keys(salidas).length) {
-        return responder({ error: Object.values(fallos).join(' · ') }, 400);
+        if (!Object.keys(salidas).length) {
+          return responder({ error: Object.values(fallos).join(' · ') }, 400);
+        }
+        return responder({ ok: true, salidas, fallos, omitidas });
+      } finally {
+        if (!cerrada) await cerrar(idPieza).catch(() => {});
       }
-
-      await marcarPublicada(idPieza, pieza, salidas, quien.nombre);
-      return responder({ ok: true, salidas, fallos });
     }
 
     return responder({ error: 'Acción desconocida: ' + accion }, 400);
